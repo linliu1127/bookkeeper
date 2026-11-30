@@ -757,7 +757,7 @@
     bar.appendChild(h('span', { text: '啟動錯誤（' + step + '）：' + (e && e.message ? e.message : String(e)) }));
   }
   // 每一步獨立保護：出錯只記錄並顯示，不中斷後面的步驟。ms 逾時則放棄等待（手機瀏覽器 API 可能不回應）
-  async function step(name, fn, ms) {
+  async function bootStep(name, fn, ms) {
     try {
       if (!ms) return await fn();
       return await Promise.race([fn(), new Promise(function (res) { setTimeout(res, ms); })]);
@@ -765,43 +765,43 @@
   }
 
   async function start() {
-    await step('Store', function () { return Store.init(); }, 8000);
-    await step('類別', async function () {
+    await bootStep('Store', function () { return Store.init(); }, 8000);
+    await bootStep('類別', async function () {
       var rawCats = await Store.kvGet('categories');
       if (!rawCats) { try { rawCats = JSON.parse(localStorage.getItem(CATS_LS)); } catch (e) { rawCats = null; } }
       catData = Categories.normalize(rawCats);
       syncCats();
     });
-    await step('預算', async function () {
+    await bootStep('預算', async function () {
       var rawBudgets = await Store.kvGet('budgets');
       if (!rawBudgets) { try { rawBudgets = JSON.parse(localStorage.getItem(BUDGETS_LS)); } catch (e) { rawBudgets = null; } }
       budgets = BudgetCore.normalize(rawBudgets);
     });
-    await step('投資', async function () {
+    await bootStep('投資', async function () {
       var rawInvest = await Store.kvGet('invest');
       if (!rawInvest) { try { rawInvest = JSON.parse(localStorage.getItem(INVEST_LS)); } catch (e) { rawInvest = null; } }
       invest = InvestCore.normalize(rawInvest);
     });
-    await step('債券', async function () {
+    await bootStep('債券', async function () {
       var rawBonds = await Store.kvGet('bonds');
       if (!rawBonds) { try { rawBonds = JSON.parse(localStorage.getItem(BONDS_LS)); } catch (e) { rawBonds = null; } }
       bonds = BondCore.normalize(rawBonds);
     });
-    await step('連動子類別', async function () { if (syncManagedSubs()) await persistCats(); });
+    await bootStep('連動子類別', async function () { if (syncManagedSubs()) await persistCats(); });
     // 舊帳目的「投資」→「股票」只做一次（之後使用者可以自己建立名為「投資」的類別）
-    await step('類別遷移', async function () {
+    await bootStep('類別遷移', async function () {
       if (!(await Store.kvGet('migrated.invest'))) {
         await Store.kvSet('migrated.invest', true);
         if (migrateCats(entries)) { await Store.save(); Backup.bump(); }
       }
     });
-    await step('備份', function () {
+    await bootStep('備份', function () {
       return Backup.init(function () { return entries; }, function () {
         if (openEl && openEl.id === 'settings') paintSettings();
         updateBanner();
       }, function () { return catData; }, function () { return budgets; }, function () { return invest; }, function () { return bonds; });
     }, 4000);
-    await step('顯示列表', function () { render(); });
+    await bootStep('顯示列表', function () { render(); });
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('sw.js').then(function (reg) {
         // 新版已下載完、等待切換：提示使用者
