@@ -65,8 +65,9 @@ var Store = (function () {
   async function init() {
     db = await openDb();
     try {
-      // 請瀏覽器把資料標為「持久」，降低空間不足時被自動清除的機率
-      if (navigator.storage && navigator.storage.persist) await navigator.storage.persist();
+      // 請瀏覽器把資料標為「持久」，降低空間不足時被自動清除的機率。
+      // 不等結果：手機瀏覽器可能一直不回應，會把整個啟動卡住
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
     } catch (e) { /* ignore */ }
 
     var fromDb = await kvGet('entries');

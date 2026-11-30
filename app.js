@@ -738,36 +738,70 @@
   });
 
   /* ---------- 啟動 ---------- */
-  async function start() {
-    await Store.init();
-    var rawCats = await Store.kvGet('categories');
-    if (!rawCats) { try { rawCats = JSON.parse(localStorage.getItem(CATS_LS)); } catch (e) { rawCats = null; } }
-    catData = Categories.normalize(rawCats);
-    syncCats();
-    var rawBudgets = await Store.kvGet('budgets');
-    if (!rawBudgets) { try { rawBudgets = JSON.parse(localStorage.getItem(BUDGETS_LS)); } catch (e) { rawBudgets = null; } }
-    budgets = BudgetCore.normalize(rawBudgets);
-    var rawInvest = await Store.kvGet('invest');
-    if (!rawInvest) { try { rawInvest = JSON.parse(localStorage.getItem(INVEST_LS)); } catch (e) { rawInvest = null; } }
-    invest = InvestCore.normalize(rawInvest);
-    var rawBonds = await Store.kvGet('bonds');
-    if (!rawBonds) { try { rawBonds = JSON.parse(localStorage.getItem(BONDS_LS)); } catch (e) { rawBonds = null; } }
-    bonds = BondCore.normalize(rawBonds);
-    if (syncManagedSubs()) await persistCats();
-    // 舊帳目的「投資」→「股票」只做一次（之後使用者可以自己建立名為「投資」的類別）
-    if (!(await Store.kvGet('migrated.invest'))) {
-      await Store.kvSet('migrated.invest', true);
-      if (migrateCats(entries)) { await Store.save(); Backup.bump(); }
+  // 叉叉、分頁等事件與資料無關，先綁好：即使下面某一步失敗，各頁面仍能關閉、切換
+  // （report.js 等在 app.js 之後才載入，所以等 DOMContentLoaded）
+  function bindModules() {
+    [window.Report, window.CatEditor, window.Budget, window.Invest].forEach(function (m) {
+      try { if (m) m.init(); } catch (e) { showStartError('初始化', e); }
+    });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bindModules);
+  else bindModules();
+
+  function showStartError(step, e) {
+    var bar = document.getElementById('start-error');
+    if (!bar) {
+      bar = h('div', { id: 'start-error', class: 'update-bar' });
+      document.body.appendChild(bar);
     }
-    await Backup.init(function () { return entries; }, function () {
-      if (openEl && openEl.id === 'settings') paintSettings();
-      updateBanner();
-    }, function () { return catData; }, function () { return budgets; }, function () { return invest; }, function () { return bonds; });
-    render();
-    if (window.Report) Report.init();
-    if (window.CatEditor) CatEditor.init();
-    if (window.Budget) Budget.init();
-    if (window.Invest) Invest.init();
+    bar.appendChild(h('span', { text: '啟動錯誤（' + step + '）：' + (e && e.message ? e.message : String(e)) }));
+  }
+  // 每一步獨立保護：出錯只記錄並顯示，不中斷後面的步驟。ms 逾時則放棄等待（手機瀏覽器 API 可能不回應）
+  async function step(name, fn, ms) {
+    try {
+      if (!ms) return await fn();
+      return await Promise.race([fn(), new Promise(function (res) { setTimeout(res, ms); })]);
+    } catch (e) { showStartError(name, e); }
+  }
+
+  async function start() {
+    await step('Store', function () { return Store.init(); }, 8000);
+    await step('類別', async function () {
+      var rawCats = await Store.kvGet('categories');
+      if (!rawCats) { try { rawCats = JSON.parse(localStorage.getItem(CATS_LS)); } catch (e) { rawCats = null; } }
+      catData = Categories.normalize(rawCats);
+      syncCats();
+    });
+    await step('預算', async function () {
+      var rawBudgets = await Store.kvGet('budgets');
+      if (!rawBudgets) { try { rawBudgets = JSON.parse(localStorage.getItem(BUDGETS_LS)); } catch (e) { rawBudgets = null; } }
+      budgets = BudgetCore.normalize(rawBudgets);
+    });
+    await step('投資', async function () {
+      var rawInvest = await Store.kvGet('invest');
+      if (!rawInvest) { try { rawInvest = JSON.parse(localStorage.getItem(INVEST_LS)); } catch (e) { rawInvest = null; } }
+      invest = InvestCore.normalize(rawInvest);
+    });
+    await step('債券', async function () {
+      var rawBonds = await Store.kvGet('bonds');
+      if (!rawBonds) { try { rawBonds = JSON.parse(localStorage.getItem(BONDS_LS)); } catch (e) { rawBonds = null; } }
+      bonds = BondCore.normalize(rawBonds);
+    });
+    await step('連動子類別', async function () { if (syncManagedSubs()) await persistCats(); });
+    // 舊帳目的「投資」→「股票」只做一次（之後使用者可以自己建立名為「投資」的類別）
+    await step('類別遷移', async function () {
+      if (!(await Store.kvGet('migrated.invest'))) {
+        await Store.kvSet('migrated.invest', true);
+        if (migrateCats(entries)) { await Store.save(); Backup.bump(); }
+      }
+    });
+    await step('備份', function () {
+      return Backup.init(function () { return entries; }, function () {
+        if (openEl && openEl.id === 'settings') paintSettings();
+        updateBanner();
+      }, function () { return catData; }, function () { return budgets; }, function () { return invest; }, function () { return bonds; });
+    }, 4000);
+    await step('顯示列表', function () { render(); });
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('sw.js').then(function (reg) {
         // 新版已下載完、等待切換：提示使用者
