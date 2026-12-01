@@ -175,6 +175,67 @@
   // 新增／編輯／刪除交易前先檢查整檔是否仍合法（trades 是變更後的完整清單）
   function validate(trades, fundId) { return position(fundTrades(trades, fundId)); }
 
+  /* ---------- 賣出損益 → 流水帳（帶 tradeId 的帳目由債券區管理） ---------- */
+  var GAIN_SUB = '價差';              // 收入 › 債券 › 價差
+  var LOSS_CATEGORY = '債券價差';     // 支出 › 債券價差
+
+  // 每筆賣出的已實現損益（平均成本法）：{ tradeId: pnl }。整檔不合法（賣超過）回傳 null
+  function realizedBySell(trades) {
+    var shares = 0, cost = 0, out = {};
+    var list = sortTrades(trades);
+    for (var i = 0; i < list.length; i++) {
+      var t = list[i];
+      if (t.type === 'buy') { shares += t.shares; cost += t.amount; continue; }
+      if (t.shares > shares) return null;
+      var removed = (cost / shares) * t.shares;
+      out[t.id] = r2(t.amount - removed);
+      shares -= t.shares; cost -= removed;
+      if (shares === 0) cost = 0;
+    }
+    return out;
+  }
+
+  // 該賣出交易應有的帳目欄位；損益為 0 回傳 null
+  function realizedEntrySpec(fund, trade, pnl) {
+    if (!pnl) return null;
+    var spec = {
+      date: trade.date, type: pnl > 0 ? 'income' : 'expense',
+      category: pnl > 0 ? CATEGORY : LOSS_CATEGORY,
+      amount: Math.abs(pnl), note: '債券賣出價差 ' + fund.code, tradeId: trade.id
+    };
+    if (pnl > 0) spec.sub = GAIN_SUB;
+    return spec;
+  }
+
+  // 比對「應有的價差帳目」與流水帳現況，回傳 {add:[spec], update:[{id, spec}], remove:[id]}（純運算，不改資料）。
+  // 賣超過的壞資料那一檔不動，避免誤刪
+  function planRealizedSync(data, entries) {
+    var plan = { add: [], update: [], remove: [] };
+    var want = {}, frozen = {};
+    data.funds.forEach(function (f) {
+      var trades = fundTrades(data.trades, f.id);
+      var pnl = realizedBySell(trades);
+      if (!pnl) { trades.forEach(function (t) { frozen[t.id] = true; }); return; }
+      trades.forEach(function (t) {
+        if (t.type !== 'sell') return;
+        var spec = realizedEntrySpec(f, t, pnl[t.id]);
+        if (spec) want[t.id] = spec;
+      });
+    });
+    var seen = {};
+    entries.forEach(function (e) {
+      if (!e.tradeId) return;
+      var spec = want[e.tradeId];
+      if (!spec || seen[e.tradeId]) { if (!frozen[e.tradeId]) plan.remove.push(e.id); return; }
+      seen[e.tradeId] = true;
+      var same = e.date === spec.date && e.type === spec.type && e.category === spec.category &&
+        e.amount === spec.amount && (e.sub || '') === (spec.sub || '') && e.note === spec.note;
+      if (!same) plan.update.push({ id: e.id, spec: spec });
+    });
+    Object.keys(want).forEach(function (id) { if (!seen[id]) plan.add.push(want[id]); });
+    return plan;
+  }
+
   /* ---------- 配息（由流水帳推導） ---------- */
   function dividendEntries(fund, entries) {
     return entries.filter(function (e) { return e.type === 'income' && e.category === CATEGORY && e.sub === fund.code; });
@@ -308,6 +369,8 @@
     codeOf: codeOf, amountOf: amountOf, priceOf: priceOf, sharesOf: sharesOf, ytmOf: ytmOf, durationOf: durationOf, urlOf: urlOf,
     fundById: fundById, fundTrades: fundTrades, sortTrades: sortTrades,
     position: position, validate: validate,
+    GAIN_SUB: GAIN_SUB, LOSS_CATEGORY: LOSS_CATEGORY,
+    realizedBySell: realizedBySell, planRealizedSync: planRealizedSync,
     dividendEntries: dividendEntries, dividendsOf: dividendsOf,
     cashflows: cashflows, fundStats: fundStats, summary: summary, durationInfo: durationInfo,
     finMindUrl: finMindUrl, parseFinMind: parseFinMind, addDays: addDays

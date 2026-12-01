@@ -176,6 +176,7 @@ var Backup = (function () {
       };
       var sub = typeof e.sub === 'string' ? e.sub.trim().slice(0, 20) : '';
       if (sub) out.sub = sub;
+      if (typeof e.tradeId === 'string' && e.tradeId) out.tradeId = e.tradeId; // 債券賣出價差帳目，指回交易
       return out;
     });
     return {

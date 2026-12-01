@@ -73,14 +73,39 @@
     var all = invest.deposits.map(function (d) { return d.label; });
     var codes = bonds.funds.map(function (f) { return f.code; });
     var a = syncCat(InvestCore.CATEGORY, '🏦', active, all);
-    var b = syncCat(BondCore.CATEGORY, '📜', codes, codes);
-    return a || b;
+    // 賣出有獲利時，收入›債券 多一個「價差」子類別；有虧損時，支出多一個「債券價差」類別（帶 tradeId 的帳目由債券區管理）
+    var gain = entries.some(function (e) { return e.tradeId && e.type === 'income'; });
+    var loss = entries.some(function (e) { return e.tradeId && e.type === 'expense'; });
+    var b = syncCat(BondCore.CATEGORY, '📜', gain ? codes.concat([BondCore.GAIN_SUB]) : codes, codes.concat([BondCore.GAIN_SUB]));
+    var c = false;
+    if (loss && !catData.expense.some(function (x) { return x.name === BondCore.LOSS_CATEGORY; })) {
+      catData.expense.push({ name: BondCore.LOSS_CATEGORY, icon: '📉', subs: [] });
+      c = true;
+    }
+    return a || b || c;
+  }
+  // 讓流水帳裡「債券賣出價差」帳目與交易記錄一致（補上、改金額、刪掉）。直接改帳目，不進復原紀錄。回傳是否有變
+  function syncRealized() {
+    var plan = BondCore.planRealizedSync(bonds, entries);
+    if (!plan.add.length && !plan.update.length && !plan.remove.length) return false;
+    plan.remove.forEach(removeById);
+    plan.update.forEach(function (u) {
+      var i = indexOfId(u.id);
+      if (i < 0) return;
+      var keep = { id: entries[i].id, createdAt: entries[i].createdAt };
+      Object.keys(entries[i]).forEach(function (k) { delete entries[i][k]; });
+      Object.assign(entries[i], u.spec, keep);
+    });
+    plan.add.forEach(function (spec) { entries.push(Object.assign({ id: uid(), createdAt: Date.now() }, spec)); });
+    return true;
   }
   async function saveBonds(quiet) {
     if (!quiet) { Backup.bump(); Backup.schedule(); } // 只刷新價格時不算「未備份變更」
+    var entriesChanged = quiet ? false : syncRealized();
     syncManagedSubs();
     await persistCats();
     await persistBonds();
+    if (entriesChanged) { await Store.save(); render(); }
   }
   async function saveInvest() {
     Backup.bump();
@@ -371,7 +396,10 @@
           h('span', { class: 'ico', text: iconOf(e.type, e.category) }),
           mid,
           h('span', { class: 'amt ' + (e.type === 'income' ? 'inc' : 'exp'), text: (e.type === 'income' ? '+' : '-') + fmt(e.amount) }));
-        btn.addEventListener('click', function () { openForm(e); });
+        btn.addEventListener('click', function () {
+          if (e.tradeId) { toast('這筆由債券區的賣出交易自動產生，請到「投資理財 › 債券」修改交易'); return; }
+          openForm(e);
+        });
         card.appendChild(btn);
       });
       list.appendChild(h('section', { class: 'day' },
@@ -639,6 +667,7 @@
     Categories.ensureUsed(catData, entries);
     if (InvestCore.merge(invest, parsed.invest)) await persistInvest();
     if (BondCore.merge(bonds, parsed.bonds)) await persistBonds();
+    syncRealized(); // 還原後交易與價差帳目可能不一致（例如備份檔缺帳目），以交易為準
     syncManagedSubs(); // ensureUsed 會把已完結定存的 sub 補回清單，須在其後修剪
     await persistCats();
     if (BudgetCore.merge(budgets, parsed.budgets)) await persistBudgets();
@@ -669,7 +698,7 @@
     isManagedSub: function (type, cat, sub) {
       if (type !== 'income') return false;
       if (cat === InvestCore.CATEGORY) return invest.deposits.some(function (d) { return d.label === sub; });
-      if (cat === BondCore.CATEGORY) return bonds.funds.some(function (f) { return f.code === sub; });
+      if (cat === BondCore.CATEGORY) return sub === BondCore.GAIN_SUB || bonds.funds.some(function (f) { return f.code === sub; });
       return false;
     },
     // 投資區登記領息：新增一筆收入帳目（可復原）

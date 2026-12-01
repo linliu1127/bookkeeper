@@ -366,6 +366,31 @@ var Bond = (function () {
     return card;
   }
 
+  function dividendList(f) {
+    var h = BK().h;
+    var mine = BondCore.dividendEntries(f, BK().entries).slice().sort(function (a, b) {
+      return a.date < b.date ? 1 : a.date > b.date ? -1 : (b.createdAt || 0) - (a.createdAt || 0);
+    });
+    var wrap = h('div', { class: 'iv-list' });
+    if (!mine.length) { wrap.appendChild(h('p', { class: 'ce-empty', text: '還沒有配息記錄。' })); return wrap; }
+    mine.forEach(function (e) {
+      var line = h('div', { class: 'card iv-dep' });
+      line.appendChild(h('div', { class: 'iv-dep-head' },
+        h('span', { class: 'iv-dep-name', text: e.date + '　配息' }),
+        h('span', { class: 'iv-dep-sub', text: money(e.amount) })));
+      var bar = h('div', { class: 'iv-btnrow' });
+      bar.appendChild(button('刪除', 'ce-btn danger', async function () {
+        if (!confirm('刪除這筆配息（' + e.date + '，' + money(e.amount) + '）？流水帳中對應的收入也會一併刪除（可在流水帳復原）。')) return;
+        await BK().removeEntries([e.id]);
+        BK().toast('已刪除');
+        redo();
+      }));
+      line.appendChild(bar);
+      wrap.appendChild(line);
+    });
+    return wrap;
+  }
+
   async function deleteFund(f) {
     var entries = BK().entries, divs = BondCore.dividendEntries(f, entries);
     var total = BondCore.dividendsOf(f, entries).total;
@@ -399,6 +424,8 @@ var Bond = (function () {
     body.appendChild(paramsCard(f, st));
     body.appendChild(h('h3', { class: 'ce-title', text: '交易記錄' }));
     body.appendChild(tradeList(f));
+    body.appendChild(h('h3', { class: 'ce-title', text: '配息記錄' }));
+    body.appendChild(dividendList(f));
     body.appendChild(button('刪除這檔 ETF', 'btn danger', function () { deleteFund(f); }));
   }
 
