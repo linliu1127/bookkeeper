@@ -1,5 +1,5 @@
 /* 投資理財頁：定存／債券／股票三個分頁。運算全在 invest-core.js，這裡只管畫面。
- * 定存（定期儲蓄存款・整存整付・按月複利）在這裡；債券交給 bond.js；股票先留空。 */
+ * 定存（定期儲蓄存款・整存整付・按月複利）在這裡；債券交給 bond.js；股票交給 stock.js。 */
 var Invest = (function () {
   'use strict';
 
@@ -70,7 +70,7 @@ var Invest = (function () {
   function renderList(body) {
     var h = BK().h;
     var deposits = BK().invest().deposits, entries = BK().entries;
-    body.appendChild(h('p', { class: 'note', text: '定期儲蓄存款・整存整付・按月複利。在流水帳「收入 › 定存利息」選某一筆定存記帳，也等於登記領息。' }));
+    body.appendChild(h('p', { class: 'note', text: '定期儲蓄存款・整存整付・按月複利。領息請在各筆定存裡登記，會同步記進流水帳。' }));
     var add = h('button', { type: 'button', class: 'btn primary', text: '＋ 新增定存' });
     add.addEventListener('click', function () { view = { mode: 'form', id: null }; render(); });
     body.appendChild(add);
@@ -142,7 +142,7 @@ var Invest = (function () {
     done.checked = !!(d && d.done);
 
     body.appendChild(h('div', { class: 'card iv-form' },
-      field('名稱（選填）', name, '留空時以「金額・開始日」當名稱；在流水帳選類別時會用這個名稱。'),
+      field('名稱（選填）', name, '留空時以「金額・開始日」當名稱；流水帳的子類別會用這個名稱。'),
       field('本金', principal),
       field('開始日', start),
       field('存款期間（月）', months),
@@ -150,7 +150,7 @@ var Invest = (function () {
       preview));
 
     if (d) {
-      body.appendChild(h('label', { class: 'iv-check' }, done, h('span', { text: '這筆定存已完結（完結後會從流水帳的子類別選單移除，仍保留在報酬率統計）' })));
+      body.appendChild(h('label', { class: 'iv-check' }, done, h('span', { text: '這筆定存已完結（仍保留在報酬率統計）' })));
     }
 
     var save = h('button', { type: 'button', class: 'btn primary', text: d ? '儲存' : '新增' });
@@ -228,6 +228,60 @@ var Invest = (function () {
     });
     card.appendChild(go);
     body.appendChild(card);
+    body.appendChild(h('h3', { class: 'ce-title', text: '領息記錄' }));
+    body.appendChild(payoutList(InvestCore.payoutEntries(d.label, entries), '利息', render));
+  }
+
+  // 利息／配息／股利共用的記錄列表：可編輯日期與金額、可刪除。改的就是流水帳那筆帳目
+  function payoutList(list, noun, rerender) {
+    var h = BK().h;
+    var wrap = h('div', { class: 'iv-list' });
+    if (!list.length) { wrap.appendChild(h('p', { class: 'ce-empty', text: '還沒有' + noun + '記錄。' })); return wrap; }
+    list.slice().sort(function (a, b) {
+      return a.date < b.date ? 1 : a.date > b.date ? -1 : (b.createdAt || 0) - (a.createdAt || 0);
+    }).forEach(function (e) {
+      var line = h('div', { class: 'card iv-dep' });
+      function button(text, cls, fn) {
+        var b = h('button', { type: 'button', class: cls, text: text });
+        b.addEventListener('click', fn);
+        return b;
+      }
+      function show() {
+        line.textContent = '';
+        line.appendChild(h('div', { class: 'iv-dep-head' },
+          h('span', { class: 'iv-dep-name', text: e.date + '　' + noun }),
+          h('span', { class: 'iv-dep-sub', text: money(e.amount) })));
+        line.appendChild(h('div', { class: 'iv-btnrow' },
+          button('編輯', 'ce-btn', edit),
+          button('刪除', 'ce-btn danger', async function () {
+            if (!confirm('刪除這筆' + noun + '（' + e.date + '，' + money(e.amount) + '）？流水帳中對應的收入也會一併刪除（可在流水帳復原）。')) return;
+            await BK().removeEntries([e.id]);
+            BK().toast('已刪除');
+            rerender();
+          })));
+      }
+      function edit() {
+        line.textContent = '';
+        var date = h('input', { type: 'date' });
+        date.value = e.date;
+        var amount = textInput(e.amount, '金額');
+        line.appendChild(field('入帳日', date));
+        line.appendChild(field(noun + '金額', amount));
+        line.appendChild(h('div', { class: 'iv-btnrow' },
+          button('儲存修改', 'btn primary', async function () {
+            var n = InvestCore.amountOf(String(amount.value).trim());
+            if (n === null) { BK().toast('請輸入大於 0 的金額'); return; }
+            if (!InvestCore.parseYmd(date.value)) { BK().toast('請選擇入帳日'); return; }
+            await BK().updateEntry(e.id, { date: date.value, amount: n });
+            BK().toast('已儲存修改');
+            rerender();
+          }),
+          button('取消', 'btn', show)));
+      }
+      show();
+      wrap.appendChild(line);
+    });
+    return wrap;
   }
 
   async function deleteDeposit(d) {
@@ -262,13 +316,14 @@ var Invest = (function () {
     } else if (tab === 'bond') {
       Bond.render(body, render);
     } else {
-      body.appendChild(h('p', { class: 'ce-empty', text: '股票區規劃中。' }));
+      Stock.render(body, render);
     }
   }
 
   function open() {
     view = { mode: 'list', id: null };
     if (window.Bond) Bond.reset();
+    if (window.Stock) Stock.reset();
     BK().openOverlay($('#invest'));
     render();
   }
@@ -281,9 +336,10 @@ var Invest = (function () {
       tab = b.dataset.tab;
       view = { mode: 'list', id: null };
       if (window.Bond) Bond.reset();
+      if (window.Stock) Stock.reset();
       render();
     });
   }
 
-  return { open: open, init: init };
+  return { open: open, init: init, payoutList: payoutList };
 })();

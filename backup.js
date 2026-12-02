@@ -11,6 +11,7 @@ var Backup = (function () {
   var getBudgets = function () { return null; };
   var getInvest = function () { return null; };
   var getBonds = function () { return null; };
+  var getStocks = function () { return null; };
   var timer = null;
   var perm = 'unknown';
   var asked = false; // 本次開啟是否已自動詢問過授權
@@ -21,12 +22,13 @@ var Backup = (function () {
     return 'showSaveFilePicker' in window && 'showOpenFilePicker' in window;
   }
 
-  async function init(dataFn, onChange, catsFn, budgetsFn, investFn, bondsFn) {
+  async function init(dataFn, onChange, catsFn, budgetsFn, investFn, bondsFn, stocksFn) {
     getData = dataFn;
     if (catsFn) getCats = catsFn;
     if (budgetsFn) getBudgets = budgetsFn;
     if (investFn) getInvest = investFn;
     if (bondsFn) getBonds = bondsFn;
+    if (stocksFn) getStocks = stocksFn;
     if (onChange) listener = onChange;
     handle = (await Store.kvGet('backupHandle')) || null;
     if (handle) {
@@ -35,7 +37,7 @@ var Backup = (function () {
   }
 
   function payload() {
-    return JSON.stringify({ version: 2, exportedAt: new Date().toISOString(), entries: getData(), categories: getCats(), budgets: getBudgets(), invest: getInvest(), bonds: getBonds() }, null, 1);
+    return JSON.stringify({ version: 2, exportedAt: new Date().toISOString(), entries: getData(), categories: getCats(), budgets: getBudgets(), invest: getInvest(), bonds: getBonds(), stocks: getStocks() }, null, 1);
   }
 
   function lastTime() {
@@ -177,6 +179,7 @@ var Backup = (function () {
       var sub = typeof e.sub === 'string' ? e.sub.trim().slice(0, 20) : '';
       if (sub) out.sub = sub;
       if (typeof e.tradeId === 'string' && e.tradeId) out.tradeId = e.tradeId; // 債券賣出價差帳目，指回交易
+      if (typeof e.stockTradeId === 'string' && e.stockTradeId) out.stockTradeId = e.stockTradeId; // 股票區的價差帳目
       return out;
     });
     return {
@@ -184,7 +187,8 @@ var Backup = (function () {
       categories: Categories.normalize(Array.isArray(obj) ? null : obj.categories, true),
       budgets: BudgetCore.normalize(Array.isArray(obj) ? null : obj.budgets),
       invest: InvestCore.normalize(Array.isArray(obj) ? null : obj.invest),
-      bonds: BondCore.normalize(Array.isArray(obj) ? null : obj.bonds)
+      bonds: BondCore.normalize(Array.isArray(obj) ? null : obj.bonds),
+      stocks: StockCore.normalize(Array.isArray(obj) ? null : obj.stocks)
     };
   }
 

@@ -10,15 +10,15 @@
 
   var DEFAULT_LIST = {
     expense: [['餐費', '🍜'], ['購物', '🛍️'], ['交通', '🚌'], ['日用品', '🧴'], ['娛樂', '🎮'], ['醫療', '💊'], ['居住', '🏠'],
-      ['禮物', '🎁'], ['稅', '🧾'], ['孝養金', '🧧'], ['旅遊', '✈️'], ['數位', '📱'], ['借錢', '🤝'], ['股票', '💹'],
-      ['債券', '📜'], ['外幣', '💱'], ['保險', '🛡️'], ['其他', '📦']],
-    income: [['薪水', '💼'], ['股息', '📈'], ['獎金', '🎁'], ['股票', '💹'], ['債券', '📜'], ['外幣', '💱'], ['定存利息', '🏦'], ['其他', '💰']]
+      ['禮物', '🎁'], ['稅', '🧾'], ['孝養金', '🧧'], ['旅遊', '✈️'], ['數位', '📱'], ['借錢', '🤝'], ['股票', '💹', ['價差']],
+      ['債券', '📜', ['價差']], ['外幣', '💱'], ['保險', '🛡️'], ['其他', '📦']],
+    income: [['薪水', '💼'], ['股息', '📈'], ['獎金', '🎁'], ['股票', '💹', ['價差']], ['債券', '📜', ['價差']], ['外幣', '💱'], ['定存利息', '🏦'], ['其他', '💰']]
   };
 
   function defaults() {
     var d = {};
     TYPES.forEach(function (t) {
-      d[t] = DEFAULT_LIST[t].map(function (c) { return { name: c[0], icon: c[1], subs: [] }; });
+      d[t] = DEFAULT_LIST[t].map(function (c) { return { name: c[0], icon: c[1], subs: (c[2] || []).slice() }; });
     });
     return d;
   }
@@ -160,10 +160,60 @@
     return copy;
   }
 
+  // 舊清單升級到目前的投資區設計（只做一次）：收支的「股票」「債券」都要有子類別「價差」（缺類別就補上）；
+  // 舊的支出「股票價差」「債券價差」併進去，帳目、子類別、預算一起搬。直接改傳入的物件，回傳是否有變動
+  // moveOnly：只搬舊資料、不補預設（還原舊備份用）
+  function upgradeInvest(data, entries, budgetCats, moveOnly) {
+    var changed = false;
+    [['股票', '💹'], ['債券', '📜']].forEach(function (x) {
+      var name = x[0], old = name + '價差';
+      var hasOld = !!find(data, 'expense', old) || entries.some(function (e) { return e.type === 'expense' && e.category === old; });
+      (moveOnly ? (hasOld ? ['expense'] : []) : TYPES).forEach(function (t) {
+        if (add(data, t, name, x[1]).ok) changed = true;
+        if (addSub(data, t, name, '價差').ok) changed = true;
+      });
+      entries.forEach(function (e) {
+        if (e.type !== 'expense' || e.category !== old) return;
+        e.category = name;
+        if (!e.sub) e.sub = '價差';
+        addSub(data, 'expense', name, e.sub);
+        changed = true;
+      });
+      var cat = find(data, 'expense', old);
+      if (cat) {
+        cat.subs.forEach(function (s) { addSub(data, 'expense', name, s); });
+        remove(data, 'expense', old);
+        changed = true;
+      }
+      if (budgetCats && Object.prototype.hasOwnProperty.call(budgetCats, old)) {
+        budgetCats[name] = (budgetCats[name] || 0) + budgetCats[old];
+        delete budgetCats[old];
+        changed = true;
+      }
+    });
+    return changed;
+  }
+
+  // 只能從投資區設定的類別
+  var INVEST = { expense: ['股票', '債券'], income: ['股票', '債券', '股息', '定存利息'] };
+  function isInvestCategory(type, name) { return (INVEST[type] || []).indexOf(name) >= 0; }
+  // 屬於現有投資項目的帳目（在流水帳唯讀）。links = {deposits:[label], bonds:[代號], stocks:[代號]}
+  function isLinkedEntry(e, links) {
+    if (e.tradeId || e.stockTradeId) return true;
+    if (e.type !== 'income' || !e.sub) return false;
+    var list = e.category === '定存利息' ? links.deposits : (e.category === '債券' ? links.bonds : (e.category === '股息' ? links.stocks : null));
+    return !!list && list.indexOf(e.sub) >= 0;
+  }
+
+  // 備份內容在合併前先升級，本機已升級的資料才不會被舊類別帶回、預算也不會重複相加
+  function upgradeBackup(parsed) { return upgradeInvest(parsed.categories, parsed.entries, parsed.budgets.cats, true); }
+
   var api = {
+    upgradeBackup: upgradeBackup,
+    isInvestCategory: isInvestCategory, isLinkedEntry: isLinkedEntry,
     defaults: defaults, normalize: normalize, add: add, remove: remove, rename: rename,
     addSub: addSub, removeSub: removeSub, renameSub: renameSub,
-    merge: merge, ensureUsed: ensureUsed, withUsed: withUsed
+    merge: merge, ensureUsed: ensureUsed, withUsed: withUsed, upgradeInvest: upgradeInvest
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Categories = api;

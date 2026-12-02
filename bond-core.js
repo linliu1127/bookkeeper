@@ -176,8 +176,7 @@
   function validate(trades, fundId) { return position(fundTrades(trades, fundId)); }
 
   /* ---------- 賣出損益 → 流水帳（帶 tradeId 的帳目由債券區管理） ---------- */
-  var GAIN_SUB = '價差';              // 收入 › 債券 › 價差
-  var LOSS_CATEGORY = '債券價差';     // 支出 › 債券價差
+  var GAIN_SUB = '價差';              // 獲利記 收入 › 債券 › 價差，虧損記 支出 › 債券 › 價差
 
   // 每筆賣出的已實現損益（平均成本法）：{ tradeId: pnl }。整檔不合法（賣超過）回傳 null
   function realizedBySell(trades) {
@@ -200,10 +199,9 @@
     if (!pnl) return null;
     var spec = {
       date: trade.date, type: pnl > 0 ? 'income' : 'expense',
-      category: pnl > 0 ? CATEGORY : LOSS_CATEGORY,
+      category: CATEGORY, sub: GAIN_SUB,
       amount: Math.abs(pnl), note: '債券賣出價差 ' + fund.code, tradeId: trade.id
     };
-    if (pnl > 0) spec.sub = GAIN_SUB;
     return spec;
   }
 
@@ -369,7 +367,7 @@
     codeOf: codeOf, amountOf: amountOf, priceOf: priceOf, sharesOf: sharesOf, ytmOf: ytmOf, durationOf: durationOf, urlOf: urlOf,
     fundById: fundById, fundTrades: fundTrades, sortTrades: sortTrades,
     position: position, validate: validate,
-    GAIN_SUB: GAIN_SUB, LOSS_CATEGORY: LOSS_CATEGORY,
+    GAIN_SUB: GAIN_SUB,
     realizedBySell: realizedBySell, planRealizedSync: planRealizedSync,
     dividendEntries: dividendEntries, dividendsOf: dividendsOf,
     cashflows: cashflows, fundStats: fundStats, summary: summary, durationInfo: durationInfo,

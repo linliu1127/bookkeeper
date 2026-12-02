@@ -204,6 +204,7 @@ input[type=text] { width: 100%; }
 /* ---------- 財務報表 ---------- */
 .r-tabs-bar { padding: 10px 16px 0; }
 .seg.three { grid-template-columns: repeat(3, 1fr); }
+.seg.four { grid-template-columns: repeat(4, 1fr); }
 .r-filters { display: flex; align-items: center; gap: 8px; }
 .r-filters select, .r-filters input[type=month] {
   flex: 1; min-width: 0; min-height: 44px; padding: 0 10px;

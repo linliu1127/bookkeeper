@@ -50,6 +50,13 @@
     try { localStorage.setItem(BONDS_LS, JSON.stringify(bonds)); } catch (e) { /* 保險用，失敗就算了 */ }
     await Store.kvSet('bonds', bonds);
   }
+  // 股票：{version, settings, stocks[], trades[]}，存法同上。現金股利 = 收入›股息›代號 的帳目加總（見 stock-core.js）
+  var STOCKS_LS = 'bookkeeper.stocks';
+  var stocks = StockCore.empty();
+  async function persistStocks() {
+    try { localStorage.setItem(STOCKS_LS, JSON.stringify(stocks)); } catch (e) { /* 保險用，失敗就算了 */ }
+    await Store.kvSet('stocks', stocks);
+  }
   // 讓某個收入類別的子類別 = 手動子類別 ∪ active − (all − active)。回傳這個類別是否有變
   function syncCat(name, icon, active, all) {
     var cat = catData.income.filter(function (c) { return c.name === name; })[0];
@@ -67,26 +74,34 @@
   // 由投資區自動管理的連動子類別：
   //  收入›定存利息 = 進行中定存的 label（已完結的移除，舊帳目的 sub 保留）
   //  收入›債券     = 所有 ETF 的代號（賣光後仍可能入帳配息，刪除 ETF 才移除）
+  //  收入›股息     = 所有股票代號（刪除股票才移除）
   // 回傳類別清單是否有變
   function syncManagedSubs() {
     var active = invest.deposits.filter(function (d) { return !d.done; }).map(function (d) { return d.label; });
     var all = invest.deposits.map(function (d) { return d.label; });
     var codes = bonds.funds.map(function (f) { return f.code; });
     var a = syncCat(InvestCore.CATEGORY, '🏦', active, all);
-    // 賣出有獲利時，收入›債券 多一個「價差」子類別；有虧損時，支出多一個「債券價差」類別（帶 tradeId 的帳目由債券區管理）
-    var gain = entries.some(function (e) { return e.tradeId && e.type === 'income'; });
-    var loss = entries.some(function (e) { return e.tradeId && e.type === 'expense'; });
-    var b = syncCat(BondCore.CATEGORY, '📜', gain ? codes.concat([BondCore.GAIN_SUB]) : codes, codes.concat([BondCore.GAIN_SUB]));
-    var c = false;
-    if (loss && !catData.expense.some(function (x) { return x.name === BondCore.LOSS_CATEGORY; })) {
-      catData.expense.push({ name: BondCore.LOSS_CATEGORY, icon: '📉', subs: [] });
-      c = true;
-    }
-    return a || b || c;
+    // 「價差」是收支兩邊「股票」「債券」的預設子類別：有對應的賣出帳目時補上，只補不刪（帶 tradeId／stockTradeId 的帳目由投資區管理）
+    var b = syncCat(BondCore.CATEGORY, '📜', hasAuto('tradeId', 'income') ? codes.concat([BondCore.GAIN_SUB]) : codes, codes);
+    var tickers = stocks.stocks.map(function (s) { return s.code; });
+    var d = syncCat(StockCore.DIV_CATEGORY, '📈', tickers, tickers);
+    var f = syncCat(StockCore.GAIN_CATEGORY, '💹', hasAuto('stockTradeId', 'income') ? [StockCore.GAIN_SUB] : [], []);
+    var c = hasAuto('tradeId', 'expense') && addLossSub(BondCore.CATEGORY, '📜');
+    var g = hasAuto('stockTradeId', 'expense') && addLossSub(StockCore.GAIN_CATEGORY, '💹');
+    return a || b || c || d || f || g;
   }
-  // 讓流水帳裡「債券賣出價差」帳目與交易記錄一致（補上、改金額、刪掉）。直接改帳目，不進復原紀錄。回傳是否有變
+  function hasAuto(key, type) { return entries.some(function (e) { return e[key] && e.type === type; }); }
+  function addLossSub(name, icon) {
+    var made = Categories.add(catData, 'expense', name, icon).ok;
+    return Categories.addSub(catData, 'expense', name, '價差').ok || made;
+  }
+  // 讓流水帳裡「債券／股票價差」帳目與交易記錄一致（補上、改金額、刪掉）。直接改帳目，不進復原紀錄。回傳是否有變
   function syncRealized() {
-    var plan = BondCore.planRealizedSync(bonds, entries);
+    var bondChanged = applyPlan(BondCore.planRealizedSync(bonds, entries));
+    var stockChanged = applyPlan(StockCore.planRealizedSync(stocks, entries));
+    return bondChanged || stockChanged;
+  }
+  function applyPlan(plan) {
     if (!plan.add.length && !plan.update.length && !plan.remove.length) return false;
     plan.remove.forEach(removeById);
     plan.update.forEach(function (u) {
@@ -105,6 +120,14 @@
     syncManagedSubs();
     await persistCats();
     await persistBonds();
+    if (entriesChanged) { await Store.save(); render(); }
+  }
+  async function saveStocks(quiet) {
+    if (!quiet) { Backup.bump(); Backup.schedule(); } // 只刷新價格時不算「未備份變更」
+    var entriesChanged = quiet ? false : syncRealized();
+    syncManagedSubs();
+    await persistCats();
+    await persistStocks();
     if (entriesChanged) { await Store.save(); render(); }
   }
   async function saveInvest() {
@@ -397,7 +420,7 @@
           mid,
           h('span', { class: 'amt ' + (e.type === 'income' ? 'inc' : 'exp'), text: (e.type === 'income' ? '+' : '-') + fmt(e.amount) }));
         btn.addEventListener('click', function () {
-          if (e.tradeId) { toast('這筆由債券區的賣出交易自動產生，請到「投資理財 › 債券」修改交易'); return; }
+          if (Categories.isLinkedEntry(e, investLinks())) { toast('這筆屬於投資項目，請到「投資理財 › ' + investTab(e) + '」修改'); return; }
           openForm(e);
         });
         card.appendChild(btn);
@@ -433,6 +456,18 @@
   $('#banner-x').addEventListener('click', function () { bannerDismissed = true; updateBanner(); });
 
   /* ---------- 新增 / 編輯 ---------- */
+  function investLinks() {
+    return {
+      deposits: invest.deposits.map(function (d) { return d.label; }),
+      bonds: bonds.funds.map(function (f) { return f.code; }),
+      stocks: stocks.stocks.map(function (s) { return s.code; })
+    };
+  }
+  function investTab(e) {
+    if (e.category === InvestCore.CATEGORY) return '定存';
+    return e.category === BondCore.CATEGORY ? '債券' : '股票';
+  }
+
   function openForm(entry) {
     form = entry
       ? { id: entry.id, type: entry.type, category: entry.category, sub: entry.sub || '', expr: String(entry.amount) }
@@ -451,9 +486,10 @@
     });
     var wrap = $('#f-cats');
     wrap.textContent = '';
-    var list = CATS[form.type].slice();
+    // 投資類別只能從投資區記帳；編輯對應不到投資項目的舊帳目時，仍保留它原本的類別
+    var list = CATS[form.type].filter(function (c) { return !Categories.isInvestCategory(form.type, c[0]); });
     // 編輯舊帳目時，類別若已被刪除仍要能看到並保留，避免存檔時被默默改掉
-    if (form.category && !list.some(function (c) { return c[0] === form.category; })) list.push([form.category, '📝']);
+    if (form.category && !list.some(function (c) { return c[0] === form.category; })) list.push([form.category, iconOf(form.type, form.category)]);
     if (!list.length) wrap.appendChild(h('p', { class: 'cats-empty', text: '尚無類別，請到選單的類別編輯器新增' }));
     list.forEach(function (c) {
       var btn = h('button', { class: 'cat-btn', type: 'button', 'aria-pressed': String(form.category === c[0]) },
@@ -470,7 +506,8 @@
     var subWrap = $('#f-subs');
     subWrap.textContent = '';
     var cur = catData[form.type].filter(function (c) { return c.name === form.category; })[0];
-    var subs = cur ? cur.subs.slice() : [];
+    var links = investLinks();
+    var subs = cur ? cur.subs.filter(function (s) { return !Categories.isLinkedEntry({ type: form.type, category: form.category, sub: s }, links); }) : [];
     if (form.sub && subs.indexOf(form.sub) < 0) subs.push(form.sub);
     subWrap.hidden = !subs.length;
     subs.forEach(function (name) {
@@ -519,7 +556,7 @@
     if (!b || b.dataset.type === form.type) return;
     form.type = b.dataset.type;
     form.sub = '';
-    if (!CATS[form.type].some(function (c) { return c[0] === form.category; })) form.category = '';
+    if (Categories.isInvestCategory(form.type, form.category) || !CATS[form.type].some(function (c) { return c[0] === form.category; })) form.category = '';
     paintForm();
   });
 
@@ -657,6 +694,7 @@
 
     var parsed;
     try { parsed = Backup.parse(text); } catch (e) { toast('備份檔格式不正確'); return; }
+    Categories.upgradeBackup(parsed); // 舊版備份的「債券價差」先併入「債券 › 價差」
     var list = parsed.entries;
 
     var have = {};
@@ -667,6 +705,7 @@
     Categories.ensureUsed(catData, entries);
     if (InvestCore.merge(invest, parsed.invest)) await persistInvest();
     if (BondCore.merge(bonds, parsed.bonds)) await persistBonds();
+    if (StockCore.merge(stocks, parsed.stocks)) await persistStocks();
     syncRealized(); // 還原後交易與價差帳目可能不一致（例如備份檔缺帳目），以交易為準
     syncManagedSubs(); // ensureUsed 會把已完結定存的 sub 補回清單，須在其後修剪
     await persistCats();
@@ -692,21 +731,25 @@
     saveInvest: saveInvest,
     bonds: function () { return bonds; },
     saveBonds: saveBonds,
+    stocks: function () { return stocks; },
+    saveStocks: saveStocks,
     labelTaken: labelTaken,
     uid: uid, ymd: ymd,
-    // 定存／債券的連動子類別由投資區管理，類別編輯器不可改名／刪除
-    isManagedSub: function (type, cat, sub) {
-      if (type !== 'income') return false;
-      if (cat === InvestCore.CATEGORY) return invest.deposits.some(function (d) { return d.label === sub; });
-      if (cat === BondCore.CATEGORY) return sub === BondCore.GAIN_SUB || bonds.funds.some(function (f) { return f.code === sub; });
-      return false;
-    },
     // 投資區登記領息：新增一筆收入帳目（可復原）
     addEntry: async function (spec) {
       var fresh = { id: uid(), date: spec.date, type: 'income', category: spec.category, amount: spec.amount, note: spec.note || '', createdAt: Date.now() };
       if (spec.sub) fresh.sub = spec.sub;
       entries.push(fresh);
       record({ kind: 'add', entry: copy(fresh) });
+      await afterChange();
+    },
+    // 投資區修改股利／配息／利息的日期與金額（可復原）
+    updateEntry: async function (id, patch) {
+      var e = entries[indexOfId(id)];
+      if (!e) return;
+      var before = copy(e);
+      e.date = patch.date; e.amount = patch.amount;
+      record({ kind: 'edit', before: before, after: copy(e) });
       await afterChange();
     },
     // 刪除定存時一併刪除利息帳目：每筆各記一筆 del，仍可逐筆復原
@@ -786,11 +829,14 @@
     bar.appendChild(h('span', { text: '啟動錯誤（' + step + '）：' + (e && e.message ? e.message : String(e)) }));
   }
   // 每一步獨立保護：出錯只記錄並顯示，不中斷後面的步驟。ms 逾時則放棄等待（手機瀏覽器 API 可能不回應）
+  var bootFailed = {};
   async function bootStep(name, fn, ms) {
     try {
       if (!ms) return await fn();
-      return await Promise.race([fn(), new Promise(function (res) { setTimeout(res, ms); })]);
-    } catch (e) { showStartError(name, e); }
+      var done = false;
+      var work = Promise.resolve(fn()).then(function (v) { done = true; return v; });
+      return await Promise.race([work, new Promise(function (res) { setTimeout(function () { if (!done) bootFailed[name] = 'timeout'; res(); }, ms); })]);
+    } catch (e) { bootFailed[name] = 'error'; showStartError(name, e); }
   }
 
   async function start() {
@@ -816,6 +862,11 @@
       if (!rawBonds) { try { rawBonds = JSON.parse(localStorage.getItem(BONDS_LS)); } catch (e) { rawBonds = null; } }
       bonds = BondCore.normalize(rawBonds);
     });
+    await bootStep('股票', async function () {
+      var rawStocks = await Store.kvGet('stocks');
+      if (!rawStocks) { try { rawStocks = JSON.parse(localStorage.getItem(STOCKS_LS)); } catch (e) { rawStocks = null; } }
+      stocks = StockCore.normalize(rawStocks);
+    });
     await bootStep('連動子類別', async function () { if (syncManagedSubs()) await persistCats(); });
     // 舊帳目的「投資」→「股票」只做一次（之後使用者可以自己建立名為「投資」的類別）
     await bootStep('類別遷移', async function () {
@@ -824,11 +875,26 @@
         if (migrateCats(entries)) { await Store.save(); Backup.bump(); }
       }
     });
+    await bootStep('類別升級', async function () {
+      // 前面資料沒讀好就不升級（也不記旗標，下次再試），免得拿預設值蓋掉使用者資料
+      if (['Store', '類別', '預算'].some(function (n) { return bootFailed[n]; })) return;
+      if (await Store.kvGet('migrated.investPairs')) return;
+      var oldBudgets = JSON.stringify(budgets), oldEntries = JSON.stringify(entries);
+      if (Categories.upgradeInvest(catData, entries, budgets.cats)) {
+        syncCats();
+        await persistCats();
+        // 只寫回真的有變的資料
+        if (JSON.stringify(budgets) !== oldBudgets) await persistBudgets();
+        if (JSON.stringify(entries) !== oldEntries) await Store.save();
+        Backup.bump();
+      }
+      await Store.kvSet('migrated.investPairs', true);
+    });
     await bootStep('備份', function () {
       return Backup.init(function () { return entries; }, function () {
         if (openEl && openEl.id === 'settings') paintSettings();
         updateBanner();
-      }, function () { return catData; }, function () { return budgets; }, function () { return invest; }, function () { return bonds; });
+      }, function () { return catData; }, function () { return budgets; }, function () { return invest; }, function () { return bonds; }, function () { return stocks; });
     }, 4000);
     await bootStep('顯示列表', function () { render(); });
     if ('serviceWorker' in navigator) {
